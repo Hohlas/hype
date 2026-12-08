@@ -373,10 +373,10 @@ def _is_token_order(order: dict, token: str) -> bool:
     return coin in known
 
 
-async def _snapshot(client, token: str):
+async def _snapshot(client, token: str, strict: bool = False):
     balances = await client.browser.get_all_balances()
     price = float(await client.browser.get_token_price(token))
-    orders = await client.browser.get_account_orders()
+    orders = await client.browser.get_account_orders(strict=strict)
     ours = [o for o in orders if _is_token_order(o, token)]
     open_oids = {int(o["oid"]) for o in ours if o.get("oid") is not None}
     usdc = float(balances.get("USDC", 0.0))
@@ -651,7 +651,9 @@ async def run_gridrb(client, token: str, max_iterations: int = 0,
     while True:
         i += 1
         try:
-            price, usdc, btc, open_oids, _ = await _snapshot(client, token)
+            # strict=True: сбой чтения ордеров не должен выглядеть как «ордеров
+            # нет», иначе _reconcile посчитает живые ордера исполненными.
+            price, usdc, btc, open_oids, _ = await _snapshot(client, token, strict=True)
             if not sent_start:
                 V = usdc + btc * price
                 logger.info(

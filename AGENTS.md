@@ -22,38 +22,46 @@ hype — бот для расстановки и контроля ордеров
 - Перед началом сессии прочитай `docs/project_description.md` (устройство и инварианты алгоритма) и `docs/CONTEXT_HANDOFF.md` (текущее живое состояние). Не обновляй их без команды, не дублируй информацию между ними.
 - Для файлов более 60 Кб — только точечное чтение (Grep, Read с offset/limit), поиск через rg по ключевым словам.
 - Зависимости — `requirements.txt`; виртуальное окружение — `./venv`.
-- Тесты: `./venv/bin/python -m pytest tests/` — должны оставаться зелёными. Каталог `tests/` пока отсутствует: при добавлении тестов используй pytest.
+- Тесты: `./venv/bin/python -m pytest tests/` — должны оставаться зелёными. Автотесты гоняются в CI (`.github/workflows/tests.yml`) на push и pull request; новые проверки добавляй в `tests/` через pytest.
 - Для bugfix не делать рефакторинг «заодно».
 - Секреты не коммитить, не печатать, не показывать: `input_data/*` (`wallets.txt`, `tg_bot_tokens.txt`), `databases/` (зашифрованная база), `settings.py`, ключи и логи.
 - Для проверки синтаксиса/сборки: `./venv/bin/python -m compileall -q .`.
 
 # Работа с рантаймом
-- Прод живой: внешний планировщик (GitHub Actions / VPS cron) подхватывает `main` за минуты. Правки рантайма (`main.py`, `settings.py`, `modules/`) сразу влияют на боевое дежурство — после изменений обязательна проверка.
-- В CI бот запускается неинтерактивно: режим задаётся конфигурацией (`settings.DUTY_MODE`) или переменной окружения (`BOT_MODE`), а не меню `choose_mode()`.
+- Активный рантайм — GridRB 80/20: `main.py` + `modules/gridrb_strategy.py`. Устройство — `docs/project_description.md`, точная формализация — `docs/GridRB_spec.md`.
+- Прод живой: на VPS/локально `python main.py` крутится бесконечно (стоп `Ctrl+C`); в GitHub Actions бот запускается только вручную (`workflow_dispatch`, расписание отключено) командой `python main.py --watch-seconds N --poll-interval S`. Правки `main.py`, `modules/gridrb_strategy.py`, `settings.py` сразу влияют на боевую торговлю — после изменений обязательна проверка.
+- Бот запускается неинтерактивно аргументами CLI, а не меню режимов; устаревшие `DUTY_MODE`/`BOT_MODE` и `choose_mode()` рантаймом не используются.
+- `GRIDRB_DRY_RUN=False` в `settings.py`: любой запуск `main.py` ставит реальные ордера. Для безопасной проверки — `GRIDRB_DRY_RUN=True` или разовый проход `python main.py --once`.
+- Один счёт — один процесс: локально защищает файловый lock `databases/gridrb.lock`, в CI — `concurrency` с `cancel-in-progress: false`.
 - `git commit`, `git push` — только по явной просьбе пользователя.
 
 # Структура проекта
 ```
 .
-├── main.py                     # Точка входа: логирование, режимы, запуск аккаунтов
+├── main.py                     # Точка входа GridRB: CLI, lock, запуск аккаунтов
 ├── settings.py                 # Запускаемая конфигурация (шаблон: settings.py.example)
-├── requirements.txt            # Зависимости
+├── requirements.txt            # Зависимости рантайма
+├── requirements-dev.txt        # Зависимости тестов (pytest)
 ├── README.md                   # Пользовательская документация
 ├── AGENTS.md                   # Инструкции для ИИ-агентов (этот файл)
 ├── modules/
+│   ├── gridrb_strategy.py           # Активная стратегия: лестницы, микро-сетка, журналы
 │   ├── hyperliquid_browser.py       # HTTP-клиент Hyperliquid API (балансы, ордера, сделки)
-│   ├── hyperliquid_client.py        # Оркестратор режимов для аккаунта (run_mode)
-│   ├── delayed_orders_strategy.py   # Основная стратегия: сетка, тейки, учёт прибыли
-│   ├── cancel_orders.py             # Отмена активных ордеров
-│   ├── parse_mode.py                # Диагностика/парсинг данных аккаунта
+│   ├── hyperliquid_client.py        # Обвязка аккаунта (лимиты токена, ордер, отмена)
+│   ├── ci_loader.py                 # Загрузка аккаунтов из CI-переменных
 │   ├── database.py                  # Хранилище модулей (JSON/шифр)
 │   ├── wallet_loader.py             # Загрузка кошельков из input_data/wallets.txt
 │   ├── tg_tokens_loader.py          # Загрузка Telegram-токенов
 │   ├── retry.py                     # Повторы и типы ошибок
-│   └── utils/                       # Утилиты, Telegram-отчёты, меню режимов, задержки
+│   └── utils/                       # Утилиты, Telegram-отчёты, задержки
+│   # Архив, рантаймом не вызывается: delayed_orders_strategy.py, cancel_orders.py,
+│   # parse_mode.py, duty.py, duty_parse.py, duty_trade.py, beacon.py
+├── tests/                      # pytest-тесты; tests/backtest/ — бэктест GridRB
+├── .github/workflows/          # bot.yml (запуск бота), tests.yml (автотесты)
 ├── input_data/                 # Секреты (*.txt не коммитить; шаблоны *.txt.example в git)
-├── databases/                  # Зашифрованное состояние (не коммитить)
+├── databases/                  # Зашифрованное состояние и lock (не коммитить)
 └── docs/
-    ├── project_description.md  # Устройство и инварианты алгоритма (в т.ч. дежурство, §6)
-    └── spec.md                 # Спецификация
+    ├── project_description.md  # Устройство и инварианты GridRB
+    ├── GridRB_spec.md          # Точная формализация правил стратегии
+    └── CONTEXT_HANDOFF.md      # Текущее живое состояние
 ```

@@ -4,8 +4,11 @@
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
+
+import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -264,3 +267,78 @@ def test_new_csv_logs_only_own_files(tmp_path):
     log_state(C(), str(state_csv), 100.0, 1000.0, 0.01, e)
     assert state_csv.read_text().splitlines()[0].startswith("Timestamp,")
     assert event_label(ev).startswith("📥 Ребаланс")
+
+
+# ---------------------------------------------------------------------------
+# Сбой чтения ордеров не должен выдаваться за «ордеров нет»
+# ---------------------------------------------------------------------------
+
+class _FakeBrowser:
+    """Браузер, у которого чтение ордеров можно «сломать»."""
+
+    def __init__(self, fail_orders: bool):
+        self.fail_orders = fail_orders
+
+    async def start_session(self):
+        return None
+
+    async def get_all_balances(self):
+        return {"USDC": 1000.0, "BTC": 0.01}
+
+    async def get_token_price(self, token):
+        return 100_000.0
+
+    async def get_account_orders(self, strict: bool = False):
+        if strict and self.fail_orders:
+            raise RuntimeError("orders api down")
+        return []
+
+    async def cancel_order(self, token, oid):
+        return None
+
+
+class _FakeClient:
+    def __init__(self, fail_orders: bool):
+        self.browser = _FakeBrowser(fail_orders)
+
+    async def get_token_limits(self, token):
+        return (10, 5, 5)
+
+
+def test_snapshot_strict_propagates_order_read_failure():
+    from modules.gridrb_strategy import _snapshot
+
+    # нестрогий режим (используется _cancel_all): сбой даёт пустой набор
+    _, _, _, oids, _ = asyncio.run(_snapshot(_FakeClient(True), "BTC"))
+    assert oids == set()
+
+    # строгий режим: сбой чтения не маскируется под «ордеров нет»
+    with pytest.raises(RuntimeError):
+        asyncio.run(_snapshot(_FakeClient(True), "BTC", strict=True))
+
+    # успешное чтение по-прежнему возвращает пустой набор как «ордеров нет»
+    _, _, _, oids2, _ = asyncio.run(_snapshot(_FakeClient(False), "BTC", strict=True))
+    assert oids2 == set()
+
+
+def test_loop_skips_iteration_when_orders_unreadable(tmp_path, monkeypatch):
+    """При сбое чтения ордеров движок не получает пустой снимок.
+
+    Раньше get_account_orders возвращал [], и _reconcile считал все живые
+    ордера исполненными; теперь strict-снимок роняет итерацию до plan().
+    """
+    import settings
+    from modules import gridrb_strategy as g
+
+    monkeypatch.setattr(settings, "GRIDRB_DRY_RUN", True, raising=False)
+    monkeypatch.setattr(settings, "GRIDRB_EVENTS_CSV",
+                        str(tmp_path / "gridrb_events.csv"), raising=False)
+    monkeypatch.setattr(settings, "GRIDRB_STATE_CSV",
+                        str(tmp_path / "gridrb_state.csv"), raising=False)
+
+    asyncio.run(g.run_gridrb(_FakeClient(True), "BTC",
+                             max_iterations=1, poll_interval=0))
+
+    # ни одного события: итерация отменена до plan()/_execute()
+    assert not (tmp_path / "gridrb_events.csv").exists()
+    assert not (tmp_path / "gridrb_state.csv").exists()

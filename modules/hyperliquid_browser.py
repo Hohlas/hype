@@ -678,9 +678,16 @@ class HyperliquidBrowser:
             logger.error(f"Failed to get account positions: {e}")
             return []
             
-    async def get_account_orders(self):
+    async def get_account_orders(self, strict: bool = False):
         """
-        Получение активных ордеров аккаунта для spot торговли с retry-логикой
+        Получение активных ордеров аккаунта для spot торговли с retry-логикой.
+
+        strict=False (по умолчанию): при исчерпании повторов вернуть [].
+            Пустой список неотличим от «ордеров нет» — годится только там,
+            где ошибка чтения не опасна (например, разовая отмена).
+        strict=True: при исчерпании повторов пробросить исключение, чтобы
+            вызывающий код не принял сбой чтения за «ордеров нет» и не
+            посчитал живые ордера исполненными.
         """
         async def _get_account_orders_internal():
             try:
@@ -734,6 +741,10 @@ class HyperliquidBrowser:
             return await retry_async(_get_account_orders_internal, max_retries=3, delay=1.0)
         except Exception as e:
             self.log_message(f"Failed to get account orders after retries: {e}", level="ERROR")
+            if strict:
+                # сбой чтения нельзя выдавать за «ордеров нет»: на этом
+                # строится сверка GridRB (_reconcile)
+                raise
             return []  # Возвращаем пустой список при ошибке (не критично)
             
     async def create_order(self, order_data: dict):
