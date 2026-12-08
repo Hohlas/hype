@@ -65,13 +65,36 @@ def test_max_drawdown():
     assert max_drawdown([100, 120, 90, 130]) == pytest.approx(-0.25)
 
 
+def _synthetic_bars(n: int = 3000):
+    """Детерминированный OHLC, когда нет файла реальной истории.
+
+    В CI `tests/backtest/data/*.csv` не коммитятся (`.gitignore: *.csv`),
+    поэтому вместо пропуска инварианты учёта проверяются на синтетическом ряду.
+    """
+    import random
+
+    rng = random.Random(20261208)
+    bars = []
+    price = 50_000.0
+    t0 = 1_700_000_000_000
+    for i in range(n):
+        o = price
+        c = max(1.0, o * (1 + rng.uniform(-0.03, 0.03)))
+        hi = max(o, c) * (1 + rng.uniform(0.0, 0.01))
+        lo = min(o, c) * (1 - rng.uniform(0.0, 0.01))
+        bars.append(Bar(i, t0 + i * 3_600_000, o, hi, lo, c))
+        price = c
+    return bars
+
+
 @pytest.mark.parametrize("cls", [GridRB, TwoModes7030, TrendAdaptiveGrid])
 def test_strategy_accounting_stays_positive(cls):
-    """Ни касса, ни BTC не уходят в минус на реальной истории."""
-    if not os.path.exists(DATA):
-        pytest.skip("нет данных")
+    """Ни касса, ни BTC не уходят в минус на истории (реальной или синтетике)."""
     from engine import load_bars
-    bars = load_bars(DATA)[:3000]
+    if os.path.exists(DATA):
+        bars = load_bars(DATA)[:3000]
+    else:
+        bars = _synthetic_bars(3000)
     s = cls(10_000)
     for bar in bars:
         s.b.execute_bar(bar.i, bar.o, bar.h, bar.l, bar.c, s.on_fill)
